@@ -188,3 +188,20 @@ alter table public.telegram_link_codes enable row level security;
 create policy "Users can manage own link codes"
   on public.telegram_link_codes for all
   using (auth.uid() = user_id);
+
+-- ============================================================
+-- Grants for PostgREST roles (anon, authenticated, service_role)
+-- RLS still gates which rows each role can see/modify.
+-- ============================================================
+grant usage on schema public to anon, authenticated, service_role;
+
+grant all on all tables    in schema public to anon, authenticated, service_role;
+grant all on all sequences in schema public to anon, authenticated, service_role;
+grant all on all functions in schema public to anon, authenticated, service_role;
+
+alter default privileges for role postgres in schema public
+  grant all on tables to anon, authenticated, service_role;
+alter default privileges for role postgres in schema public
+  grant all on sequences to anon, authenticated, service_role;
+alter default privileges for role postgres in schema public
+  grant all on functions to anon, authenticated, service_role;
