@@ -20,7 +20,11 @@ import {
   getToolRisk,
 } from "@agents/types";
 import { createChatModel } from "./model";
-import { buildLangChainTools, TOOL_HANDLERS } from "./tools/adapters";
+import {
+  buildLangChainTools,
+  TOOL_HANDLERS,
+  googleConflictPreflight,
+} from "./tools/adapters";
 import type { ToolContext } from "./tools/adapters";
 import {
   addMessage,
@@ -45,6 +49,9 @@ export interface AgentInput {
   enabledTools: UserToolSetting[];
   integrations: UserIntegration[];
   githubToken?: string;
+  googleAccessToken?: string;
+  /** IANA timezone (e.g. "America/Bogota"). Falls back to "UTC" if missing. */
+  userTimezone?: string;
   /** Skip HITL interrupts and auto-approve all tool calls. Use only for unattended runs (e.g. cron). */
   bypassConfirmation?: boolean;
 }
@@ -93,6 +100,15 @@ function buildConfirmationMessage(
           : `con expresión cron "${args.cron_expr}"`;
       return `Se requiere confirmación para programar una tarea (${schedType}) ${when}.\n\nPrompt: "${args.prompt}"`;
     }
+    case "add_calendar_event": {
+      const title = String(args.title ?? "");
+      const start = String(args.start ?? "");
+      const end = String(args.end ?? "");
+      const attendees = Array.isArray(args.attendees) ? (args.attendees as string[]) : [];
+      const attendeesLine =
+        attendees.length > 0 ? `\nInvitados: ${attendees.join(", ")}` : "";
+      return `Se requiere confirmación para crear el evento "${title}" del ${start} al ${end}.${attendeesLine}`;
+    }
     default:
       return `Se requiere confirmación para ejecutar "${toolId}" (riesgo: ${getToolRisk(toolId)}).`;
   }
@@ -111,11 +127,22 @@ export async function runAgent(input: AgentInput): Promise<AgentOutput> {
     enabledTools,
     integrations,
     githubToken,
+    googleAccessToken,
+    userTimezone,
     bypassConfirmation = false,
   } = input;
 
   const model = createChatModel();
-  const toolCtx: ToolContext = { db, userId, sessionId, enabledTools, integrations, githubToken };
+  const toolCtx: ToolContext = {
+    db,
+    userId,
+    sessionId,
+    enabledTools,
+    integrations,
+    githubToken,
+    googleAccessToken,
+    userTimezone,
+  };
   const lcTools = buildLangChainTools(toolCtx);
 
   const modelWithTools = lcTools.length > 0 ? model.bindTools(lcTools) : model;
@@ -126,8 +153,9 @@ export async function runAgent(input: AgentInput): Promise<AgentOutput> {
     state: typeof GraphState.State,
     config?: RunnableConfig
   ): Promise<Partial<typeof GraphState.State>> {
+    const tz = userTimezone ?? "UTC";
     const currentDate = new Date().toLocaleString("es", {
-      timeZone: "America/Bogota",
+      timeZone: tz,
       weekday: "long",
       year: "numeric",
       month: "long",
@@ -135,7 +163,7 @@ export async function runAgent(input: AgentInput): Promise<AgentOutput> {
       hour: "2-digit",
       minute: "2-digit",
     });
-    const systemPromptWithDate = `${state.systemPrompt}\n\nFecha y hora actual: ${currentDate} (hora Colombia).`;
+    const systemPromptWithDate = `${state.systemPrompt}\n\nFecha y hora actual: ${currentDate} (zona horaria: ${tz}).`;
 
     // Inject SystemMessage fresh so it is never accumulated in state.messages.
     const response = await modelWithTools.invoke(
@@ -165,6 +193,36 @@ export async function runAgent(input: AgentInput): Promise<AgentOutput> {
       toolCallNames.push(tc.name);
 
       if (def && toolRequiresConfirmation(toolId)) {
+        // Pre-flight: for add_calendar_event, run a freeBusy check before
+        // the confirmation interrupt. If a conflict is detected, the model
+        // gets back the conflict + suggestions immediately and the user
+        // never sees a confirmation modal for an event that wouldn't have
+        // been created anyway. The same applies on bypassConfirmation runs
+        // (cron) — there's no point inserting on a conflict.
+        if (toolId === "add_calendar_event") {
+          const preflight = await googleConflictPreflight(
+            tc.args as { start: string; end: string; all_day?: boolean },
+            toolCtx,
+          );
+          if (preflight.shortCircuit) {
+            const record = await createToolCall(
+              db,
+              sessionId,
+              toolId,
+              tc.args as Record<string, unknown>,
+              false,
+            );
+            await updateToolCallStatus(db, record.id, "executed", preflight.result);
+            results.push(
+              new ToolMessage({
+                content: JSON.stringify(preflight.result),
+                tool_call_id: tc.id!,
+              }),
+            );
+            continue;
+          }
+        }
+
         if (bypassConfirmation) {
           // Unattended run (e.g. cron): auto-approve without interrupting.
           const record = await createToolCall(db, sessionId, toolId, tc.args as Record<string, unknown>, true);
