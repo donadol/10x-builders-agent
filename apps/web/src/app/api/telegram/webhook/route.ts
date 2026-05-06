@@ -4,7 +4,7 @@ import {
   decrypt,
   getPendingToolCall,
 } from "@agents/db";
-import { runAgent } from "@agents/agent";
+import { runAgent, getValidGoogleAccessToken } from "@agents/agent";
 import { sendTelegramMessage } from "@/lib/telegram/send";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN ?? "";
@@ -65,6 +65,27 @@ async function resolveGitHubToken(
   }
 }
 
+async function resolveGoogleAccessToken(
+  db: ReturnType<typeof createServerClient>,
+  userId: string
+): Promise<string | undefined> {
+  const { data: integration } = await db
+    .from("user_integrations")
+    .select("encrypted_tokens")
+    .eq("user_id", userId)
+    .eq("provider", "google")
+    .eq("status", "active")
+    .single();
+
+  if (!integration?.encrypted_tokens) return undefined;
+  try {
+    return await getValidGoogleAccessToken(db, userId, integration.encrypted_tokens);
+  } catch (err) {
+    console.error("Failed to resolve Google access token:", err);
+    return undefined;
+  }
+}
+
 async function buildAgentContext(
   db: ReturnType<typeof createServerClient>,
   userId: string,
@@ -72,7 +93,7 @@ async function buildAgentContext(
 ) {
   const { data: profile } = await db
     .from("profiles")
-    .select("agent_system_prompt")
+    .select("agent_system_prompt, timezone")
     .eq("id", userId)
     .single();
 
@@ -88,6 +109,7 @@ async function buildAgentContext(
     .eq("status", "active");
 
   const githubToken = await resolveGitHubToken(db, userId);
+  const googleAccessToken = await resolveGoogleAccessToken(db, userId);
 
   return {
     userId,
@@ -110,6 +132,8 @@ async function buildAgentContext(
       created_at: i.created_at as string,
     })),
     githubToken,
+    googleAccessToken,
+    userTimezone: (profile?.timezone as string) ?? "UTC",
   };
 }
 

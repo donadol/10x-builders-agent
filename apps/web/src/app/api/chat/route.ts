@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createServerClient, decrypt, touchSession } from "@agents/db";
-import { runAgent, flushSessionMemory } from "@agents/agent";
+import { runAgent, flushSessionMemory, getValidGoogleAccessToken } from "@agents/agent";
 
 export async function POST(request: Request) {
   try {
@@ -20,7 +20,7 @@ export async function POST(request: Request) {
 
     const { data: profile } = await supabase
       .from("profiles")
-      .select("agent_system_prompt, agent_name")
+      .select("agent_system_prompt, agent_name, timezone")
       .eq("id", user.id)
       .single();
 
@@ -44,6 +44,22 @@ export async function POST(request: Request) {
         githubToken = decrypt(githubIntegration.encrypted_tokens as string);
       } catch (err) {
         console.error("Failed to decrypt GitHub token:", err);
+      }
+    }
+
+    let googleAccessToken: string | undefined;
+    const googleIntegration = (integrations ?? []).find(
+      (i: Record<string, unknown>) => i.provider === "google"
+    );
+    if (googleIntegration?.encrypted_tokens) {
+      try {
+        googleAccessToken = await getValidGoogleAccessToken(
+          db,
+          user.id,
+          googleIntegration.encrypted_tokens as string,
+        );
+      } catch (err) {
+        console.error("Failed to resolve Google access token:", err);
       }
     }
 
@@ -116,6 +132,8 @@ export async function POST(request: Request) {
         created_at: i.created_at as string,
       })),
       githubToken,
+      googleAccessToken,
+      userTimezone: (profile?.timezone as string) ?? "UTC",
     });
 
     // Fire-and-forget: extract long-term memories after a normal completion.

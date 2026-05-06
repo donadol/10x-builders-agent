@@ -8,7 +8,7 @@ import {
   completeTaskRun,
   failTaskRun,
 } from "@agents/db";
-import { runAgent } from "@agents/agent";
+import { runAgent, getValidGoogleAccessToken } from "@agents/agent";
 import { notifyUserViaTelegram } from "@/lib/telegram/send";
 import type { ScheduledTask, UserToolSetting, UserIntegration } from "@agents/types";
 
@@ -33,7 +33,7 @@ async function buildAgentContextForTask(
 ) {
   const { data: profile } = await db
     .from("profiles")
-    .select("agent_system_prompt")
+    .select("agent_system_prompt, timezone")
     .eq("id", userId)
     .single();
 
@@ -60,6 +60,22 @@ async function buildAgentContextForTask(
     }
   }
 
+  let googleAccessToken: string | undefined;
+  const googleIntegration = (integrations ?? []).find(
+    (i: Record<string, unknown>) => i.provider === "google"
+  );
+  if (googleIntegration?.encrypted_tokens) {
+    try {
+      googleAccessToken = await getValidGoogleAccessToken(
+        db,
+        userId,
+        googleIntegration.encrypted_tokens as string,
+      );
+    } catch (err) {
+      console.error("Failed to resolve Google access token in cron:", err);
+    }
+  }
+
   return {
     userId,
     sessionId,
@@ -83,6 +99,8 @@ async function buildAgentContextForTask(
       created_at: i.created_at as string,
     })) as UserIntegration[],
     githubToken,
+    googleAccessToken,
+    userTimezone: (profile?.timezone as string) ?? "UTC",
   };
 }
 
