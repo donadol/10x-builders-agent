@@ -209,5 +209,115 @@ export async function getValidAccessToken(
   return updated.access_token;
 }
 
-// (Calendar API wrappers and pure helpers go in Tasks 3 and 4.)
-export { gcalFetch };
+// =====================================================================
+// Calendar API wrappers (thin — return Google's payload shape directly,
+// except parseEventDateTime which normalizes to our CalendarEvent type).
+// =====================================================================
+
+interface GoogleEventResource {
+  id: string;
+  status?: string;
+  summary?: string;
+  description?: string;
+  location?: string;
+  htmlLink?: string;
+  start: { dateTime?: string; date?: string; timeZone?: string };
+  end: { dateTime?: string; date?: string; timeZone?: string };
+  attendees?: Array<{ email: string; responseStatus?: string }>;
+}
+
+interface GoogleEventsListResponse {
+  items?: GoogleEventResource[];
+}
+
+interface GoogleFreeBusyResponse {
+  calendars?: {
+    [calendarId: string]: {
+      busy?: Array<{ start: string; end: string }>;
+    };
+  };
+}
+
+export function parseEventDateTime(ev: GoogleEventResource): CalendarEvent {
+  const allDay = !!ev.start.date;
+  return {
+    id: ev.id,
+    title: ev.summary ?? "(sin título)",
+    start: allDay ? (ev.start.date as string) : (ev.start.dateTime as string),
+    end: allDay
+      ? (ev.end.date as string)
+      : (ev.end.dateTime as string) ?? (ev.start.dateTime as string),
+    all_day: allDay,
+    location: ev.location,
+    description: ev.description,
+    attendees: (ev.attendees ?? []).map((a) => a.email),
+    html_link: ev.htmlLink ?? "",
+  };
+}
+
+export async function gcalListEvents(
+  accessToken: string,
+  timeMin: string,
+  timeMax: string,
+): Promise<CalendarEvent[]> {
+  const params = new URLSearchParams({
+    timeMin,
+    timeMax,
+    singleEvents: "true",
+    orderBy: "startTime",
+    maxResults: "100",
+  });
+  const data = await gcalFetch<GoogleEventsListResponse>(
+    accessToken,
+    `/calendars/primary/events?${params.toString()}`,
+  );
+  return (data.items ?? [])
+    .filter((e) => e.status !== "cancelled")
+    .map(parseEventDateTime);
+}
+
+export interface InsertEventBody {
+  summary: string;
+  description?: string;
+  location?: string;
+  start: { dateTime?: string; date?: string; timeZone?: string };
+  end: { dateTime?: string; date?: string; timeZone?: string };
+  attendees?: Array<{ email: string }>;
+}
+
+export async function gcalInsertEvent(
+  accessToken: string,
+  body: InsertEventBody,
+  sendUpdates: "all" | "externalOnly" | "none" = "all",
+): Promise<CalendarEvent> {
+  const data = await gcalFetch<GoogleEventResource>(
+    accessToken,
+    `/calendars/primary/events?sendUpdates=${sendUpdates}`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+  return parseEventDateTime(data);
+}
+
+export async function gcalFreeBusy(
+  accessToken: string,
+  timeMin: string,
+  timeMax: string,
+): Promise<FreeBusyInterval[]> {
+  const data = await gcalFetch<GoogleFreeBusyResponse>(
+    accessToken,
+    `/freeBusy`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        timeMin,
+        timeMax,
+        items: [{ id: "primary" }],
+      }),
+    },
+  );
+  const busy = data.calendars?.primary?.busy ?? [];
+  return busy.map((b) => ({ start: new Date(b.start), end: new Date(b.end) }));
+}
