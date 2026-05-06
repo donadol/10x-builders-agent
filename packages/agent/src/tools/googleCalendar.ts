@@ -359,15 +359,15 @@ export function computeFreeGaps(
 
   // Walk from rangeStart, emitting gaps.
   const gaps: FreeBusyInterval[] = [];
-  let cursor = rangeStart;
+  let cursor: Date = new Date(rangeStart);
   for (const m of merged) {
     if (m.start.getTime() > cursor.getTime()) {
-      gaps.push({ start: cursor, end: m.start });
+      gaps.push({ start: cursor, end: new Date(m.start) });
     }
-    cursor = m.end;
+    cursor = new Date(m.end);
   }
   if (cursor.getTime() < rangeEnd.getTime()) {
-    gaps.push({ start: cursor, end: rangeEnd });
+    gaps.push({ start: cursor, end: new Date(rangeEnd) });
   }
   return gaps;
 }
@@ -433,7 +433,7 @@ export async function suggestSlotsNear(
         Math.abs(b.start.getTime() - originalStart.getTime()),
     );
     const top = unique.slice(0, 3);
-    if (top.length > 0) return top;
+    if (top.length >= 3 || offsetHours === 12) return top;
   }
 
   return [];
