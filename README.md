@@ -158,8 +158,8 @@ Después de vincular, los mensajes al bot usan el mismo pipeline que el chat web
 - [docs/brief.md](docs/brief.md) — visión y brief original.
 - [docs/architecture.md](docs/architecture.md) — arquitectura técnica del MVP.
 - [docs/plan.md](docs/plan.md) — fases y decisiones de implementación.
-- [docs/google-integration.md](docs/google-integration.md) — configuración del OAuth de Google Calendar y herramientas de calendario.
 - [docs/github-integration.md](docs/github-integration.md) — configuración del OAuth de GitHub.
+- [docs/google-integration.md](docs/google-integration.md) — configuración del OAuth de Google Calendar y herramientas de calendario.
 
 ---
 

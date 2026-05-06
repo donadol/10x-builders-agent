@@ -29,12 +29,19 @@ Guía para configurar la OAuth App de Google, las variables de entorno necesaria
 
 ## 2. Variables de entorno
 
-Agrega a `apps/web/.env.local`:
+Agrega las siguientes variables a `apps/web/.env.local` (puedes copiar desde `apps/web/.env.example`):
 
 ```env
 GOOGLE_CLIENT_ID=tu-client-id
 GOOGLE_CLIENT_SECRET=tu-client-secret
 ```
+
+### Descripción de cada variable
+
+| Variable               | Descripción                                                                  |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| `GOOGLE_CLIENT_ID`     | Client ID del OAuth Client creado en Google Cloud Console.                   |
+| `GOOGLE_CLIENT_SECRET` | Client Secret del OAuth Client. No debe exponerse al cliente.                |
 
 `OAUTH_ENCRYPTION_KEY` ya está definido (lo usa GitHub) — se reutiliza para cifrar los tokens de Google con AES-256-GCM.
 
@@ -61,7 +68,7 @@ Antes de cada llamada al API de Calendar, el servidor revisa `expires_at`. Si qu
 | ---------------------- | ---------------------------------------------------------------------------------------- | ------------ |
 | `list_calendar_events` | Lista eventos del calendario primario para un día o rango.                                | No           |
 | `find_free_slots`      | Encuentra huecos libres de cierta duración en un rango.                                   | No           |
-| `add_calendar_event`   | Crea un evento. Si choca con otro, devuelve sugerencias cercanas en lugar de crearlo.    | Sí           |
+| `add_calendar_event`   | Crea un evento. Si choca con otro, devuelve sugerencias cercanas en lugar de crearlo.    | Si           |
 
 `add_calendar_event` ejecuta un chequeo de conflictos (`freeBusy`) **antes** de pedir confirmación humana. Si hay choque, no se crea nada y el agente le ofrece al usuario hasta 3 horas alternativas cercanas a la hora propuesta.
 
