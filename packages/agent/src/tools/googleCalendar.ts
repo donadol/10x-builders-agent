@@ -440,6 +440,39 @@ export async function suggestSlotsNear(
 }
 
 /**
+ * Formats a Date as a full ISO 8601 string with the given IANA timezone's offset
+ * (e.g. "2026-05-06T12:00:00-05:00") instead of UTC `Z`. Use this when emitting
+ * timestamps to the LLM so the wall-clock hour matches what the user expects in
+ * their local timezone — `toISOString()` returns UTC and is unreliable when the
+ * model translates back to local time without applying the offset.
+ */
+export function formatIsoInTimezone(date: Date, timezone: string): string {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const parts = dtf.formatToParts(date);
+  const lookup: Record<string, string> = {};
+  for (const p of parts) lookup[p.type] = p.value;
+  const hour = lookup.hour === "24" ? "00" : lookup.hour;
+
+  const offsetMs = tzOffsetMs(timezone, date);
+  const offsetMinutes = Math.round(offsetMs / 60_000);
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const absMin = Math.abs(offsetMinutes);
+  const offH = String(Math.floor(absMin / 60)).padStart(2, "0");
+  const offM = String(absMin % 60).padStart(2, "0");
+
+  return `${lookup.year}-${lookup.month}-${lookup.day}T${hour}:${lookup.minute}:${lookup.second}${sign}${offH}:${offM}`;
+}
+
+/**
  * Returns the [start, end] of a single calendar day in the given IANA timezone,
  * as ISO 8601 instants. `dateYmd` must be YYYY-MM-DD.
  *

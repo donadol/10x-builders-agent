@@ -14,6 +14,7 @@ import {
   type FreeSlot,
   computeFreeGaps,
   dayRangeInTimezone,
+  formatIsoInTimezone,
   gcalFreeBusy,
   gcalInsertEvent,
   gcalListEvents,
@@ -323,6 +324,7 @@ export const TOOL_HANDLERS: ToolHandlers = {
   ) => {
     try {
       const token = ensureGoogleToken(ctx);
+      const tz = ctx.userTimezone ?? "UTC";
       const max = input.max_results ?? 5;
       const durationMs = input.duration_minutes * 60_000;
 
@@ -346,9 +348,10 @@ export const TOOL_HANDLERS: ToolHandlers = {
 
       return {
         ok: true,
+        timezone: tz,
         slots: slots.map((s) => ({
-          start: s.start.toISOString(),
-          end: s.end.toISOString(),
+          start: formatIsoInTimezone(s.start, tz),
+          end: formatIsoInTimezone(s.end, tz),
         })),
       };
     } catch (err) {
@@ -456,6 +459,7 @@ export async function googleConflictPreflight(
 
   try {
     const token = ctx.googleAccessToken;
+    const tz = ctx.userTimezone ?? "UTC";
     const busy = await gcalFreeBusy(token, input.start, input.end);
     if (busy.length === 0) return { shortCircuit: false };
 
@@ -474,6 +478,7 @@ export async function googleConflictPreflight(
       result: {
         ok: false,
         reason: "conflict",
+        timezone: tz,
         conflicting_events: conflictingEvents.map((e) => ({
           id: e.id,
           title: e.title,
@@ -481,12 +486,12 @@ export async function googleConflictPreflight(
           end: e.end,
         })),
         suggested_slots: suggestions.map((s) => ({
-          start: s.start.toISOString(),
-          end: s.end.toISOString(),
+          start: formatIsoInTimezone(s.start, tz),
+          end: formatIsoInTimezone(s.end, tz),
         })),
         message:
           suggestions.length > 0
-            ? `El horario propuesto choca con ${conflictingEvents.length} evento(s). Aquí van ${suggestions.length} alternativa(s) cercana(s).`
+            ? `El horario propuesto choca con ${conflictingEvents.length} evento(s). Aquí van ${suggestions.length} alternativa(s) cercana(s) (timezone: ${tz}).`
             : `El horario propuesto choca con ${conflictingEvents.length} evento(s) y no encontré huecos cercanos en ±12h.`,
       },
     };
