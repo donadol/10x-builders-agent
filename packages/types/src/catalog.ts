@@ -198,6 +198,99 @@ export const TOOL_CATALOG: ToolDefinition[] = [
     displayName: "Bash",
     displayDescription: "Ejecuta comandos bash en el servidor (riesgo alto, requiere confirmación).",
   },
+  {
+    id: "list_calendar_events",
+    name: "list_calendar_events",
+    description:
+      "Lists events from the user's primary Google Calendar. Pass `date` (YYYY-MM-DD) for a single day in the user's timezone, or `range_start` and `range_end` (both ISO 8601) for a custom range. With no arguments, returns today's events in the user's timezone. `date` is mutually exclusive with `range_start`/`range_end`. Returns up to 100 events ordered by start time. Cancelled events are excluded.",
+    risk: "low",
+    requires_integration: "google",
+    parameters_schema: {
+      type: "object",
+      properties: {
+        date: {
+          type: "string",
+          description: "YYYY-MM-DD. The full day in the user's timezone.",
+        },
+        range_start: {
+          type: "string",
+          description: "ISO 8601 datetime. Start of an explicit range (use with range_end).",
+        },
+        range_end: {
+          type: "string",
+          description: "ISO 8601 datetime. End of an explicit range (use with range_start).",
+        },
+      },
+      required: [],
+    },
+    displayName: "Calendar: listar eventos",
+    displayDescription: "Lista eventos del calendario principal del día o rango indicado.",
+  },
+  {
+    id: "find_free_slots",
+    name: "find_free_slots",
+    description:
+      "Finds free time slots of the requested duration inside a given range on the user's primary Google Calendar. Returns up to `max_results` slots (default 5), each anchored at the start of a free gap, ordered chronologically. Empty result is valid (means no slot of that duration exists in the range).",
+    risk: "low",
+    requires_integration: "google",
+    parameters_schema: {
+      type: "object",
+      properties: {
+        duration_minutes: {
+          type: "number",
+          description: "Length of each slot in minutes. Min 5, max 1440.",
+        },
+        range_start: {
+          type: "string",
+          description: "ISO 8601 datetime. Start of the search range.",
+        },
+        range_end: {
+          type: "string",
+          description: "ISO 8601 datetime. End of the search range.",
+        },
+        max_results: {
+          type: "number",
+          description: "Max number of slots to return (1-20). Default 5.",
+        },
+      },
+      required: ["duration_minutes", "range_start", "range_end"],
+    },
+    displayName: "Calendar: buscar huecos libres",
+    displayDescription: "Encuentra huecos libres de cierta duración en el rango indicado.",
+  },
+  {
+    id: "add_calendar_event",
+    name: "add_calendar_event",
+    description:
+      "Creates an event on the user's primary Google Calendar. BEFORE creating, the tool runs a freeBusy check on the requested window: if any existing event overlaps, the tool does NOT create anything and returns `{ ok: false, reason: 'conflict', conflicting_events, suggested_slots }` with up to 3 alternative slots near the requested time. If `attendees` are provided, they receive a Google Calendar invitation email. For all-day events, set `all_day: true` and use YYYY-MM-DD for `start` and `end` (end is exclusive). Requires confirmation.",
+    risk: "medium",
+    requires_integration: "google",
+    parameters_schema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Event title." },
+        start: {
+          type: "string",
+          description: "ISO 8601 datetime when all_day=false; YYYY-MM-DD when all_day=true.",
+        },
+        end: {
+          type: "string",
+          description: "ISO 8601 datetime when all_day=false; YYYY-MM-DD (exclusive) when all_day=true.",
+        },
+        all_day: { type: "boolean", description: "Whether this is an all-day event." },
+        description: { type: "string" },
+        location: { type: "string" },
+        attendees: {
+          type: "array",
+          items: { type: "string" },
+          description: "Email addresses to invite. They receive a Calendar invitation.",
+        },
+      },
+      required: ["title", "start", "end"],
+    },
+    displayName: "Calendar: crear evento",
+    displayDescription: "Crea un evento en tu calendario (chequea conflictos primero, requiere confirmación).",
+  },
 ];
 
 export function getToolRisk(toolId: string): ToolRisk {
