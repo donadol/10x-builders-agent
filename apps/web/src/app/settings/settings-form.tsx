@@ -11,14 +11,18 @@ interface Props {
   toolSettings: Array<{ tool_id: string; enabled: boolean }>;
   telegramLinked: boolean;
   githubConnected: boolean;
+  googleConnected: boolean;
 }
 
-export function SettingsForm({ userId, profile, toolSettings, telegramLinked, githubConnected }: Props) {
+export function SettingsForm({ userId, profile, toolSettings, telegramLinked, githubConnected, googleConnected }: Props) {
   const router = useRouter();
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [githubStatus, setGithubStatus] = useState<"connected" | "disconnected">(
     githubConnected ? "connected" : "disconnected"
+  );
+  const [googleStatus, setGoogleStatus] = useState<"connected" | "disconnected">(
+    googleConnected ? "connected" : "disconnected"
   );
   const [disconnecting, setDisconnecting] = useState(false);
 
@@ -77,6 +81,19 @@ export function SettingsForm({ userId, profile, toolSettings, telegramLinked, gi
       const res = await fetch("/api/integrations/github/disconnect", { method: "POST" });
       if (res.ok) {
         setGithubStatus("disconnected");
+        router.refresh();
+      }
+    } finally {
+      setDisconnecting(false);
+    }
+  }
+
+  async function handleDisconnectGoogle() {
+    setDisconnecting(true);
+    try {
+      const res = await fetch("/api/integrations/google/disconnect", { method: "POST" });
+      if (res.ok) {
+        setGoogleStatus("disconnected");
         router.refresh();
       }
     } finally {
@@ -184,6 +201,38 @@ export function SettingsForm({ userId, profile, toolSettings, telegramLinked, gi
               className="inline-block rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
             >
               Conectar GitHub
+            </a>
+          </div>
+        )}
+      </section>
+
+      {/* Google Calendar */}
+      <section className="space-y-4">
+        <h2 className="text-base font-semibold">Google Calendar</h2>
+        {googleStatus === "connected" ? (
+          <div className="flex items-center justify-between rounded-md border border-neutral-200 p-4 dark:border-neutral-800">
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2 w-2 rounded-full bg-green-500" />
+              <span className="text-sm font-medium text-green-700 dark:text-green-400">Conectado</span>
+            </div>
+            <button
+              onClick={handleDisconnectGoogle}
+              disabled={disconnecting}
+              className="rounded-md border border-red-300 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-700 dark:text-red-400 dark:hover:bg-red-900/20"
+            >
+              {disconnecting ? "Desconectando..." : "Desconectar"}
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-sm text-neutral-500">
+              Conecta tu Google Calendar para que el agente pueda listar eventos, buscar huecos libres y agendar reuniones.
+            </p>
+            <a
+              href="/api/integrations/google"
+              className="inline-block rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
+            >
+              Conectar Google Calendar
             </a>
           </div>
         )}
