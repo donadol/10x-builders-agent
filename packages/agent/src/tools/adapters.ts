@@ -7,6 +7,18 @@ import { TOOL_SCHEMAS } from "./schemas";
 import { withTracking } from "./withTracking";
 import { executeBash } from "./bashExec";
 import { executeReadFile, executeWriteFile, executeEditFile } from "./fileTools";
+import {
+  GoogleCalendarError,
+  type CalendarEvent,
+  type FreeBusyInterval,
+  type FreeSlot,
+  computeFreeGaps,
+  dayRangeInTimezone,
+  gcalFreeBusy,
+  gcalInsertEvent,
+  gcalListEvents,
+  suggestSlotsNear,
+} from "./googleCalendar";
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_UA = "10x-builders-agent/1.0";
@@ -18,6 +30,9 @@ export interface ToolContext {
   enabledTools: UserToolSetting[];
   integrations: UserIntegration[];
   githubToken?: string;
+  googleAccessToken?: string;
+  /** IANA timezone (e.g. "America/Bogota"). Falls back to "UTC" if missing. */
+  userTimezone?: string;
 }
 
 function isToolAvailable(toolId: string, ctx: ToolContext): boolean {
@@ -53,6 +68,26 @@ async function ghFetch(token: string, path: string, init?: RequestInit) {
     throw new Error(`GitHub API ${res.status}: ${body}`);
   }
   return res.json();
+}
+
+function googleErrorResponse(err: unknown): Record<string, unknown> {
+  if (err instanceof GoogleCalendarError) {
+    return { ok: false, error: { code: err.code, message: err.message } };
+  }
+  return {
+    ok: false,
+    error: { code: "google_api_error", message: String(err) },
+  };
+}
+
+function ensureGoogleToken(ctx: ToolContext): string {
+  if (!ctx.googleAccessToken) {
+    throw new GoogleCalendarError(
+      "Google Calendar no está conectado. Conectalo en Ajustes.",
+      "not_connected",
+    );
+  }
+  return ctx.googleAccessToken;
 }
 
 export async function executeGitHubTool(
@@ -240,6 +275,121 @@ export const TOOL_HANDLERS: ToolHandlers = {
           : `Tarea recurrente creada con expresión "${input.cron_expr}". Próxima ejecución: ${readableTime} (${tz}).`,
     };
   },
+
+  list_calendar_events: async (
+    input: { date?: string; range_start?: string; range_end?: string },
+    ctx,
+  ) => {
+    try {
+      const token = ensureGoogleToken(ctx);
+      const tz = ctx.userTimezone ?? "UTC";
+
+      let timeMin: string;
+      let timeMax: string;
+      if (input.range_start && input.range_end) {
+        timeMin = input.range_start;
+        timeMax = input.range_end;
+      } else if (input.date) {
+        const r = dayRangeInTimezone(input.date, tz);
+        timeMin = r.start;
+        timeMax = r.end;
+      } else {
+        const today = new Date().toLocaleDateString("en-CA", { timeZone: tz });
+        const r = dayRangeInTimezone(today, tz);
+        timeMin = r.start;
+        timeMax = r.end;
+      }
+
+      const events: CalendarEvent[] = await gcalListEvents(token, timeMin, timeMax);
+      return {
+        ok: true,
+        events,
+        timezone: tz,
+        range: { start: timeMin, end: timeMax },
+      };
+    } catch (err) {
+      return googleErrorResponse(err);
+    }
+  },
+
+  find_free_slots: async (
+    input: {
+      duration_minutes: number;
+      range_start: string;
+      range_end: string;
+      max_results?: number;
+    },
+    ctx,
+  ) => {
+    try {
+      const token = ensureGoogleToken(ctx);
+      const max = input.max_results ?? 5;
+      const durationMs = input.duration_minutes * 60_000;
+
+      const busy: FreeBusyInterval[] = await gcalFreeBusy(
+        token,
+        input.range_start,
+        input.range_end,
+      );
+      const gaps = computeFreeGaps(
+        busy,
+        new Date(input.range_start),
+        new Date(input.range_end),
+      ).filter((g) => g.end.getTime() - g.start.getTime() >= durationMs);
+
+      const slots: FreeSlot[] = gaps
+        .map((g) => ({
+          start: g.start,
+          end: new Date(g.start.getTime() + durationMs),
+        }))
+        .slice(0, max);
+
+      return {
+        ok: true,
+        slots: slots.map((s) => ({
+          start: s.start.toISOString(),
+          end: s.end.toISOString(),
+        })),
+      };
+    } catch (err) {
+      return googleErrorResponse(err);
+    }
+  },
+
+  add_calendar_event: async (
+    input: {
+      title: string;
+      start: string;
+      end: string;
+      all_day?: boolean;
+      description?: string;
+      location?: string;
+      attendees?: string[];
+    },
+    ctx,
+  ) => {
+    try {
+      const token = ensureGoogleToken(ctx);
+      const tz = ctx.userTimezone ?? "UTC";
+      const allDay = input.all_day ?? false;
+
+      const body = {
+        summary: input.title,
+        description: input.description,
+        location: input.location,
+        start: allDay
+          ? { date: input.start }
+          : { dateTime: input.start, timeZone: tz },
+        end: allDay ? { date: input.end } : { dateTime: input.end, timeZone: tz },
+        attendees: (input.attendees ?? []).map((email) => ({ email })),
+      };
+
+      const created = await gcalInsertEvent(token, body, "all");
+      return { ok: true, event: created };
+    } catch (err) {
+      return googleErrorResponse(err);
+    }
+  },
 };
 
 export function buildLangChainTools(ctx: ToolContext) {
@@ -264,4 +414,83 @@ export function buildLangChainTools(ctx: ToolContext) {
   }
 
   return tools;
+}
+
+/**
+ * Pre-flight check that runs BEFORE the human-confirmation interrupt for
+ * `add_calendar_event`. Returns:
+ *   - `{ shortCircuit: false }`  → no conflict; the graph proceeds to interrupt+confirm.
+ *   - `{ shortCircuit: true, result }` → conflict OR error; the graph returns
+ *     `result` to the model as the tool's output without ever pausing for
+ *     confirmation.
+ *
+ * The conflict result has shape:
+ *   { ok: false, reason: "conflict", conflicting_events, suggested_slots, message }
+ */
+export async function googleConflictPreflight(
+  input: {
+    start: string;
+    end: string;
+    all_day?: boolean;
+  },
+  ctx: ToolContext,
+): Promise<
+  | { shortCircuit: false }
+  | { shortCircuit: true; result: Record<string, unknown> }
+> {
+  // All-day events: skip the freeBusy check (Google's freeBusy on all-day
+  // ranges is its own beast, and all-day collisions are usually fine).
+  if (input.all_day) return { shortCircuit: false };
+
+  if (!ctx.googleAccessToken) {
+    return {
+      shortCircuit: true,
+      result: googleErrorResponse(
+        new GoogleCalendarError(
+          "Google Calendar no está conectado. Conectalo en Ajustes.",
+          "not_connected",
+        ),
+      ),
+    };
+  }
+
+  try {
+    const token = ctx.googleAccessToken;
+    const busy = await gcalFreeBusy(token, input.start, input.end);
+    if (busy.length === 0) return { shortCircuit: false };
+
+    const originalStart = new Date(input.start);
+    const originalEnd = new Date(input.end);
+    const suggestions = await suggestSlotsNear(
+      originalStart,
+      originalEnd,
+      (rs, re) => gcalFreeBusy(token, rs.toISOString(), re.toISOString()),
+    );
+
+    const conflictingEvents = await gcalListEvents(token, input.start, input.end);
+
+    return {
+      shortCircuit: true,
+      result: {
+        ok: false,
+        reason: "conflict",
+        conflicting_events: conflictingEvents.map((e) => ({
+          id: e.id,
+          title: e.title,
+          start: e.start,
+          end: e.end,
+        })),
+        suggested_slots: suggestions.map((s) => ({
+          start: s.start.toISOString(),
+          end: s.end.toISOString(),
+        })),
+        message:
+          suggestions.length > 0
+            ? `El horario propuesto choca con ${conflictingEvents.length} evento(s). Aquí van ${suggestions.length} alternativa(s) cercana(s).`
+            : `El horario propuesto choca con ${conflictingEvents.length} evento(s) y no encontré huecos cercanos en ±12h.`,
+      },
+    };
+  } catch (err) {
+    return { shortCircuit: true, result: googleErrorResponse(err) };
+  }
 }
