@@ -321,3 +321,166 @@ export async function gcalFreeBusy(
   const busy = data.calendars?.primary?.busy ?? [];
   return busy.map((b) => ({ start: new Date(b.start), end: new Date(b.end) }));
 }
+
+// =====================================================================
+// Pure helpers (no I/O — testable without mocks).
+// =====================================================================
+
+/**
+ * Computes free intervals inside [rangeStart, rangeEnd] given a list of busy
+ * intervals (which may overlap, be unsorted, or fall partially outside the range).
+ */
+export function computeFreeGaps(
+  busy: FreeBusyInterval[],
+  rangeStart: Date,
+  rangeEnd: Date,
+): FreeBusyInterval[] {
+  if (rangeEnd.getTime() <= rangeStart.getTime()) return [];
+
+  // Clip to range and sort.
+  const clipped = busy
+    .map((b) => ({
+      start: new Date(Math.max(b.start.getTime(), rangeStart.getTime())),
+      end: new Date(Math.min(b.end.getTime(), rangeEnd.getTime())),
+    }))
+    .filter((b) => b.end.getTime() > b.start.getTime())
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
+
+  // Merge overlapping/adjacent.
+  const merged: FreeBusyInterval[] = [];
+  for (const b of clipped) {
+    const last = merged[merged.length - 1];
+    if (last && b.start.getTime() <= last.end.getTime()) {
+      if (b.end.getTime() > last.end.getTime()) last.end = b.end;
+    } else {
+      merged.push({ start: new Date(b.start), end: new Date(b.end) });
+    }
+  }
+
+  // Walk from rangeStart, emitting gaps.
+  const gaps: FreeBusyInterval[] = [];
+  let cursor = rangeStart;
+  for (const m of merged) {
+    if (m.start.getTime() > cursor.getTime()) {
+      gaps.push({ start: cursor, end: m.start });
+    }
+    cursor = m.end;
+  }
+  if (cursor.getTime() < rangeEnd.getTime()) {
+    gaps.push({ start: cursor, end: rangeEnd });
+  }
+  return gaps;
+}
+
+/**
+ * Given a busy-fetcher and an originally-requested window, returns up to 3
+ * suggested slots of the same duration near the original start time.
+ *
+ * Strategy: search ±3h first; if fewer than 3 candidates fit, expand to ±12h.
+ * Candidates are anchored at gap.start AND at originalStart + N*15min within
+ * each gap. Ranked by absolute distance from originalStart. Deduplicated by
+ * start timestamp. May return 0, 1, 2, or 3 results.
+ */
+export async function suggestSlotsNear(
+  originalStart: Date,
+  originalEnd: Date,
+  busyFn: (rangeStart: Date, rangeEnd: Date) => Promise<FreeBusyInterval[]>,
+): Promise<FreeSlot[]> {
+  const duration = originalEnd.getTime() - originalStart.getTime();
+  if (duration <= 0) return [];
+
+  for (const offsetHours of [3, 12]) {
+    const winStart = new Date(originalStart.getTime() - offsetHours * 3600_000);
+    const winEnd = new Date(originalEnd.getTime() + offsetHours * 3600_000);
+
+    const busy = await busyFn(winStart, winEnd);
+    const gaps = computeFreeGaps(busy, winStart, winEnd).filter(
+      (g) => g.end.getTime() - g.start.getTime() >= duration,
+    );
+    if (gaps.length === 0) continue;
+
+    const candidates: FreeSlot[] = [];
+    for (const gap of gaps) {
+      // Always include the start-of-gap candidate.
+      candidates.push({
+        start: new Date(gap.start),
+        end: new Date(gap.start.getTime() + duration),
+      });
+      // Plus 15-min-aligned offsets from originalStart that fit inside the gap.
+      for (let deltaMin = -offsetHours * 60; deltaMin <= offsetHours * 60; deltaMin += 15) {
+        const candStart = new Date(originalStart.getTime() + deltaMin * 60_000);
+        const candEnd = new Date(candStart.getTime() + duration);
+        if (
+          candStart.getTime() >= gap.start.getTime() &&
+          candEnd.getTime() <= gap.end.getTime()
+        ) {
+          candidates.push({ start: candStart, end: candEnd });
+        }
+      }
+    }
+
+    // Deduplicate by start timestamp, sort by distance to originalStart, take top 3.
+    const seen = new Set<number>();
+    const unique = candidates.filter((c) => {
+      const t = c.start.getTime();
+      if (seen.has(t)) return false;
+      seen.add(t);
+      return true;
+    });
+    unique.sort(
+      (a, b) =>
+        Math.abs(a.start.getTime() - originalStart.getTime()) -
+        Math.abs(b.start.getTime() - originalStart.getTime()),
+    );
+    const top = unique.slice(0, 3);
+    if (top.length > 0) return top;
+  }
+
+  return [];
+}
+
+/**
+ * Returns the [start, end] of a single calendar day in the given IANA timezone,
+ * as ISO 8601 instants. `dateYmd` must be YYYY-MM-DD.
+ *
+ * Implementation: builds a Date as if it were UTC, then computes the offset
+ * the IANA TZ has at that wall-clock moment using Intl, and shifts.
+ */
+export function dayRangeInTimezone(
+  dateYmd: string,
+  timezone: string,
+): { start: string; end: string } {
+  const [y, m, d] = dateYmd.split("-").map(Number);
+  // Construct the wall-clock instant at midnight in the target TZ.
+  const utcMidnight = Date.UTC(y, m - 1, d, 0, 0, 0);
+  const offsetMs = tzOffsetMs(timezone, new Date(utcMidnight));
+  const start = new Date(utcMidnight - offsetMs);
+  const end = new Date(start.getTime() + 24 * 3600_000);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
+/** Offset (in ms) that the IANA timezone has at the given UTC instant. */
+function tzOffsetMs(timezone: string, when: Date): number {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const parts = dtf.formatToParts(when);
+  const lookup: Record<string, string> = {};
+  for (const p of parts) lookup[p.type] = p.value;
+  const asUtc = Date.UTC(
+    Number(lookup.year),
+    Number(lookup.month) - 1,
+    Number(lookup.day),
+    Number(lookup.hour === "24" ? "0" : lookup.hour),
+    Number(lookup.minute),
+    Number(lookup.second),
+  );
+  return asUtc - when.getTime();
+}
