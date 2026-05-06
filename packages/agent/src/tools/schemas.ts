@@ -72,6 +72,70 @@ export const TOOL_SCHEMAS = {
           "one_time tasks require run_at; recurring tasks require cron_expr.",
       }
     ),
+  list_calendar_events: z
+    .object({
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD")
+        .optional()
+        .describe("YYYY-MM-DD. Full day in the user's timezone."),
+      range_start: z
+        .string()
+        .datetime()
+        .optional()
+        .describe("ISO 8601 start of an explicit range."),
+      range_end: z
+        .string()
+        .datetime()
+        .optional()
+        .describe("ISO 8601 end of an explicit range."),
+    })
+    .refine(
+      (d) => !(d.date && (d.range_start || d.range_end)),
+      { message: "date is mutually exclusive with range_start/range_end" },
+    )
+    .refine(
+      (d) => (d.range_start ? !!d.range_end : !d.range_end),
+      { message: "range_start and range_end must be provided together" },
+    ),
+  find_free_slots: z
+    .object({
+      duration_minutes: z.number().int().min(5).max(1440),
+      range_start: z.string().datetime(),
+      range_end: z.string().datetime(),
+      max_results: z.number().int().min(1).max(20).optional().default(5),
+    })
+    .refine(
+      (d) => new Date(d.range_end).getTime() > new Date(d.range_start).getTime(),
+      { message: "range_end must be after range_start" },
+    ),
+  add_calendar_event: z
+    .object({
+      title: z.string().min(1),
+      start: z.string().min(1),
+      end: z.string().min(1),
+      all_day: z.boolean().optional().default(false),
+      description: z.string().optional(),
+      location: z.string().optional(),
+      attendees: z.array(z.string().email()).optional().default([]),
+    })
+    .refine(
+      (d) => {
+        if (d.all_day) {
+          return /^\d{4}-\d{2}-\d{2}$/.test(d.start) && /^\d{4}-\d{2}-\d{2}$/.test(d.end);
+        }
+        return !isNaN(Date.parse(d.start)) && !isNaN(Date.parse(d.end));
+      },
+      { message: "When all_day=true, start/end must be YYYY-MM-DD; otherwise ISO 8601 datetime." },
+    )
+    .refine(
+      (d) => {
+        const s = d.all_day ? new Date(`${d.start}T00:00:00Z`) : new Date(d.start);
+        const e = d.all_day ? new Date(`${d.end}T00:00:00Z`) : new Date(d.end);
+        return e.getTime() > s.getTime();
+      },
+      { message: "end must be after start" },
+    ),
 } as const;
 
 export type ToolSchemas = typeof TOOL_SCHEMAS;
