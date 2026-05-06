@@ -74,6 +74,13 @@ async function gcalFetch<T>(
         { status: res.status, body: body.slice(0, 500) },
       );
     }
+    if (res.status === 401) {
+      throw new GoogleCalendarError(
+        "Access token rejected by Google",
+        "integration_revoked",
+        { status: res.status, body: body.slice(0, 500) },
+      );
+    }
     throw new GoogleCalendarError(
       `Google API ${res.status}: ${body.slice(0, 200)}`,
       "google_api_error",
@@ -167,11 +174,14 @@ export async function getValidAccessToken(
   } catch (err) {
     if (err instanceof GoogleCalendarError && err.code === "integration_revoked") {
       // Mark integration revoked so the next request reports not_connected.
-      await db
+      const { error: revokeErr } = await db
         .from("user_integrations")
         .update({ status: "revoked" })
         .eq("user_id", userId)
         .eq("provider", "google");
+      if (revokeErr) {
+        console.error("Failed to mark Google integration revoked:", revokeErr);
+      }
     }
     throw err;
   }
@@ -183,11 +193,18 @@ export async function getValidAccessToken(
     expires_at: new Date(now + refreshed.expires_in * 1000).toISOString(),
   };
 
-  await db
+  const { error: persistErr } = await db
     .from("user_integrations")
     .update({ encrypted_tokens: encrypt(JSON.stringify(updated)) })
     .eq("user_id", userId)
     .eq("provider", "google");
+  if (persistErr) {
+    throw new GoogleCalendarError(
+      "Failed to persist refreshed Google tokens",
+      "token_refresh_failed",
+      persistErr,
+    );
+  }
 
   return updated.access_token;
 }
